@@ -1,0 +1,981 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="寄养手帐">
+<meta name="theme-color" content="#F4EDD8">
+<title>寄养小手帐</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@400;700&family=Nunito:wght@400;600&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overscroll-behavior:none;overflow-x:hidden}
+body{background:#F4EDD8;font-family:'Nunito','Segoe UI',sans-serif;color:#2C1A0E}
+input,select,textarea,button{font-family:inherit}
+textarea{resize:vertical}
+::-webkit-scrollbar{display:none}
+@keyframes slideDown{from{opacity:0;transform:translateY(-16px)}to{opacity:1;transform:translateY(0)}}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+.toast-enter{animation:slideDown 0.3s ease}
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+// ── PWA Manifest ─────────────────────────────────────────────────────────────
+(function(){
+  const icon = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect width="192" height="192" rx="40" fill="#F4EDD8"/><text x="96" y="130" font-size="110" text-anchor="middle">🐾</text></svg>');
+  const m = {name:"寄养小手帐",short_name:"寄养手帐",description:"记录寄养生活的温暖手帐",
+    start_url:".",display:"standalone",orientation:"portrait",
+    theme_color:"#F4EDD8",background_color:"#F4EDD8",
+    icons:[{src:icon,sizes:"192x192",type:"image/svg+xml"},{src:icon,sizes:"512x512",type:"image/svg+xml"}]};
+  try{
+    const b=new Blob([JSON.stringify(m)],{type:'application/manifest+json'});
+    const l=document.createElement('link');l.rel='manifest';l.href=URL.createObjectURL(b);
+    document.head.appendChild(l);
+  }catch(e){}
+})();
+
+// ── Service Worker (for offline caching) ─────────────────────────────────────
+if('serviceWorker' in navigator){
+  const sw=`
+const CACHE='fj-v1';
+const ASSETS=['https://fonts.googleapis.com/css2?family=Caveat:wght@400;700&family=Nunito:wght@400;600&display=swap','https://unpkg.com/react@18/umd/react.production.min.js','https://unpkg.com/react-dom@18/umd/react-dom.production.min.js','https://unpkg.com/@babel/standalone/babel.min.js'];
+self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS).catch(()=>{})));self.skipWaiting();});
+self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))));});
+self.addEventListener('fetch',e=>{e.respondWith(caches.match(e.request).then(r=>r||fetch(e.request).then(res=>{if(res.ok&&e.request.method==='GET'){const c=res.clone();caches.open(CACHE).then(cache=>cache.put(e.request,c));}return res;}).catch(()=>caches.match(e.request))));});
+`;
+  try{
+    const b=new Blob([sw],{type:'application/javascript'});
+    navigator.serviceWorker.register(URL.createObjectURL(b)).catch(()=>{});
+  }catch(e){}
+}
+</script>
+
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script type="text/babel">
+const {useState,useEffect,useRef,useCallback}=React;
+
+// ── Design Tokens ─────────────────────────────────────────────────────────────
+const P={
+  bg:"#F4EDD8",bg2:"#EAE0C4",card:"#FBF6E8",sticky:"#FFFCDA",
+  line:"#DAC8A2",ink:"#2C1A0E",inkM:"#7A5240",inkL:"#B09070",
+  w1:"#F0A888",w2:"#8EC48E",w3:"#88B0CC",w4:"#C0A0CC",w5:"#E4C050",w6:"#C4A870",
+};
+const ff="'Caveat','Comic Sans MS',cursive";
+const fb="'Nunito','Segoe UI',sans-serif";
+const paper={backgroundColor:P.bg,backgroundImage:`url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n'%3E%3CfeTurbulence baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.04'/%3E%3C/svg%3E")`};
+
+// ── Constants ─────────────────────────────────────────────────────────────────
+const TODAY=new Date().toISOString().slice(0,10);
+const EVT={"遛狗 Walk":{icon:"🦮",c:P.w3},"接狗 Pick Up":{icon:"🐕",c:P.w1},"送狗 Drop Off":{icon:"🏡",c:P.w2},"上门喂食 Feed":{icon:"🍖",c:P.w5},"家庭寄养 Board":{icon:"🏠",c:P.w4},"其他 Other":{icon:"✏️",c:P.w6}};
+const EVT_KEYS=Object.keys(EVT);
+const PET_TYPES=["狗 Dog","猫 Cat","兔 Rabbit","鸟 Bird","仓鼠 Hamster","其他 Other"];
+const PET_EMO={"狗 Dog":"🐕","猫 Cat":"🐈","兔 Rabbit":"🐇","鸟 Bird":"🐦","仓鼠 Hamster":"🐹","其他 Other":"🐾"};
+const SVC_TYPES=["家庭寄养 Board","上门喂养 Home Feed","遛狗 Walk","日托 Day Care","其他 Other"];
+const MOODS=["☀️","🌸","🍃","🌙","⭐","🌧️","🎉","🐾"];
+const WASHI=[P.w1,P.w2,P.w3,P.w4,P.w5];
+const MN=["一月 Jan","二月 Feb","三月 Mar","四月 Apr","五月 May","六月 Jun","七月 Jul","八月 Aug","九月 Sep","十月 Oct","十一月 Nov","十二月 Dec"];
+const DN=["日","一","二","三","四","五","六"];
+
+const INIT_PETS=[
+  {id:1,name:"豆豆",type:"狗 Dog",breed:"柴犬 Shiba Inu",age:"2岁",owner:"王女士",phone:"138****1234",tags:["活泼","爱撒娇"],notes:"不能吃鸡肉，对陌生人需要适应期",color:P.w1,emoji:"🐕"},
+  {id:2,name:"奶茶",type:"猫 Cat",breed:"英短 British Shorthair",age:"3岁",owner:"李先生",phone:"139****5678",tags:["安静","粘人"],notes:"早晚各喂一次，喜欢被摸头",color:P.w4,emoji:"🐈"},
+];
+const INIT_RECORDS=[
+  {id:1,petId:1,petName:"豆豆",type:"家庭寄养 Board",startDate:"2026-03-10",endDate:"2026-03-15",days:5,income:750,note:"活泼可爱，第二天就开始撒娇了",date:"2026-03-15"},
+  {id:2,petId:2,petName:"奶茶",type:"上门喂养 Home Feed",startDate:"2026-03-12",endDate:"2026-03-14",days:3,income:180,note:"每次去都在窗台晒太阳",date:"2026-03-14"},
+  {id:3,petId:1,petName:"豆豆",type:"遛狗 Walk",startDate:"2026-03-18",endDate:"2026-03-18",days:1,income:60,note:"今天跑了5公里！",date:"2026-03-18"},
+];
+const INIT_DIARIES=[
+  {id:1,date:"2026-03-15",title:"和豆豆的快乐下午",content:"带豆豆去公园，遇到好多小朋友，豆豆超级开心一直转圈圈。下午回来洗了个澡，吹毛的时候安静得出奇，真是个小宝贝。\n\n傍晚和主人视频，豆豆看到主人声音立刻竖起耳朵，好聪明！",tags:["豆豆","遛狗","开心"],mood:"🌸"},
+  {id:2,date:"2026-03-18",title:"奶茶太粘人了",content:"今天去喂奶茶，刚进门就蹭我的腿，一直跟着我转。喂完陪它玩了半小时逗猫棒，感觉今天特别想玩。\n\n拍了好多照片发给主人，主人说奶茶在家也是这样粘人哈哈。",tags:["奶茶","可爱","日常"],mood:"☀️"},
+];
+const INIT_EVENTS=[
+  {id:1,date:TODAY,time:"09:00",type:"遛狗 Walk",petId:1,petName:"豆豆",title:"早上遛豆豆",notes:"带上零食和捡便袋",done:false},
+  {id:2,date:TODAY,time:"18:30",type:"遛狗 Walk",petId:1,petName:"豆豆",title:"傍晚遛豆豆",notes:"",done:false},
+  {id:3,date:(() => { const d=new Date(); d.setDate(d.getDate()+1); return d.toISOString().slice(0,10); })(),time:"10:00",type:"接狗 Pick Up",petId:2,petName:"奶茶",title:"接奶茶来寄养",notes:"带上它的猫粮和猫砂",done:false},
+];
+
+// ── localStorage helper ───────────────────────────────────────────────────────
+function useLS(key,init){
+  const [v,setV]=useState(()=>{
+    try{const s=localStorage.getItem(key);return s?JSON.parse(s):init;}catch{return init;}
+  });
+  const set=useCallback(val=>{
+    setV(prev=>{
+      const next=typeof val==='function'?val(prev):val;
+      try{localStorage.setItem(key,JSON.stringify(next));}catch{}
+      return next;
+    });
+  },[key]);
+  return [v,set];
+}
+
+// ── Shared Components ─────────────────────────────────────────────────────────
+function JCard({children,accent,style={},onClick}){
+  return(
+    <div onClick={onClick}
+      style={{background:P.card,borderRadius:14,border:`1.5px solid ${P.line}`,boxShadow:"2px 3px 10px rgba(44,26,14,0.07)",overflow:"hidden",cursor:onClick?"pointer":"default",transition:"transform 0.15s",...style}}
+      onMouseEnter={e=>{if(onClick)e.currentTarget.style.transform="translateY(-2px)"}}
+      onMouseLeave={e=>{e.currentTarget.style.transform=""}}>
+      {accent&&<div style={{height:7,background:accent,opacity:0.85}}/>}
+      <div style={{padding:"12px 14px"}}>{children}</div>
+    </div>
+  );
+}
+function Btn({children,onClick,v="ink",style={},disabled}){
+  const vs={ink:{background:P.ink,color:P.card,border:"none"},ghost:{background:P.bg2,color:P.inkM,border:`1.5px solid ${P.line}`},soft:{background:P.w5,color:P.ink,border:"none"},danger:{background:P.w1,color:P.ink,border:"none"}};
+  return <button onClick={onClick} disabled={disabled} style={{...{borderRadius:12,padding:"8px 18px",fontFamily:ff,fontSize:15,fontWeight:700,cursor:disabled?"default":"pointer",display:"inline-flex",alignItems:"center",gap:6,opacity:disabled?0.5:1,transition:"opacity 0.15s"},...vs[v],...style}}>{children}</button>;
+}
+function JIn({label,en,value,onChange,type="text",placeholder,style={}}){
+  return(
+    <div style={{display:"flex",flexDirection:"column",gap:4}}>
+      {label&&<label style={{fontFamily:ff,fontSize:15,color:P.inkM}}>{label}{en&&<span style={{fontFamily:fb,fontSize:11,color:P.inkL,marginLeft:4}}>{en}</span>}</label>}
+      <input type={type} value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder}
+        style={{background:P.bg,border:`1.5px solid ${P.line}`,borderRadius:10,padding:"8px 12px",fontSize:14,fontFamily:fb,color:P.ink,outline:"none",...style}}/>
+    </div>
+  );
+}
+function JSel({label,en,value,onChange,options}){
+  return(
+    <div style={{display:"flex",flexDirection:"column",gap:4}}>
+      {label&&<label style={{fontFamily:ff,fontSize:15,color:P.inkM}}>{label}{en&&<span style={{fontFamily:fb,fontSize:11,color:P.inkL,marginLeft:4}}>{en}</span>}</label>}
+      <select value={value} onChange={e=>onChange(e.target.value)}
+        style={{background:P.bg,border:`1.5px solid ${P.line}`,borderRadius:10,padding:"8px 12px",fontSize:14,fontFamily:fb,color:P.ink,outline:"none"}}>
+        {options.map(o=><option key={o} value={o}>{o}</option>)}
+      </select>
+    </div>
+  );
+}
+function JTxt({label,en,value,onChange,placeholder,rows=4,lined}){
+  return(
+    <div style={{display:"flex",flexDirection:"column",gap:4}}>
+      {label&&<label style={{fontFamily:ff,fontSize:15,color:P.inkM}}>{label}{en&&<span style={{fontFamily:fb,fontSize:11,color:P.inkL,marginLeft:4}}>{en}</span>}</label>}
+      <textarea value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder} rows={rows}
+        style={{background:lined?`repeating-linear-gradient(transparent,transparent 27px,${P.line} 28px),${P.bg}`:P.bg,backgroundSize:lined?"100% 28px":undefined,backgroundPositionY:lined?"8px":undefined,border:`1.5px solid ${P.line}`,borderRadius:10,padding:"8px 12px",fontSize:14,fontFamily:fb,color:P.ink,outline:"none",lineHeight:lined?"28px":"1.65"}}/>
+    </div>
+  );
+}
+function JModal({title,en,children,onClose}){
+  return(
+    <div style={{position:"fixed",inset:0,background:"rgba(44,26,14,0.4)",zIndex:1000,display:"flex",alignItems:"flex-end",justifyContent:"center",padding:"0 0 0 0"}}
+      onClick={e=>{if(e.target===e.currentTarget)onClose();}}>
+      <div style={{...paper,borderRadius:"22px 22px 0 0",padding:"20px 18px 36px",width:"100%",maxWidth:560,maxHeight:"90vh",overflowY:"auto",boxShadow:"0 -8px 40px rgba(44,26,14,0.22)",border:`1.5px solid ${P.line}`,animation:"slideDown 0.25s ease"}}>
+        <div style={{width:36,height:4,background:P.line,borderRadius:2,margin:"0 auto 16px"}}/>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:16}}>
+          <div>
+            <div style={{fontFamily:ff,fontSize:22,fontWeight:700,color:P.ink}}>{title}</div>
+            {en&&<div style={{fontFamily:fb,fontSize:10,color:P.inkL,textTransform:"uppercase",letterSpacing:"0.08em",marginTop:2}}>{en}</div>}
+          </div>
+          <button onClick={onClose} style={{background:P.bg2,border:`1.5px solid ${P.line}`,borderRadius:8,width:30,height:30,cursor:"pointer",fontSize:16,color:P.inkM,display:"flex",alignItems:"center",justifyContent:"center"}}>×</button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+function Stk({label,color,small,rotate,onRemove}){
+  return(
+    <span style={{background:color||P.w5,color:P.ink,fontSize:small?11:12,padding:small?"2px 8px":"3px 10px",borderRadius:6,fontFamily:fb,fontWeight:600,display:"inline-flex",alignItems:"center",gap:3,transform:rotate?`rotate(${rotate}deg)`:undefined,boxShadow:"1px 1px 3px rgba(44,26,14,0.12)",flexShrink:0}}>
+      {label}{onRemove&&<span onClick={onRemove} style={{cursor:"pointer",fontSize:13,lineHeight:1}}>×</span>}
+    </span>
+  );
+}
+function SH({zh,en}){
+  return(
+    <div style={{marginBottom:14}}>
+      <div style={{fontFamily:ff,fontSize:20,fontWeight:700,color:P.ink,lineHeight:1.1}}>{zh}</div>
+      <div style={{fontFamily:fb,fontSize:10,color:P.inkL,textTransform:"uppercase",letterSpacing:"0.1em",marginTop:3}}>{en}</div>
+    </div>
+  );
+}
+
+// ── Notification system ───────────────────────────────────────────────────────
+function NotifBanner({perm,onRequest}){
+  if(perm==="granted") return null;
+  if(perm==="denied") return(
+    <div style={{background:P.w1,borderRadius:12,padding:"10px 14px",marginBottom:12,display:"flex",gap:10,alignItems:"center"}}>
+      <span style={{fontSize:18}}>🔕</span>
+      <div style={{flex:1,fontFamily:fb,fontSize:12,color:P.ink}}>通知已被屏蔽。请在浏览器设置中手动开启。<br/><span style={{color:P.inkL}}>Notifications blocked — enable in browser settings.</span></div>
+    </div>
+  );
+  return(
+    <div style={{background:P.sticky,borderRadius:12,padding:"12px 14px",marginBottom:12,border:`1.5px solid ${P.line}`,display:"flex",gap:10,alignItems:"center"}}>
+      <span style={{fontSize:22}}>🔔</span>
+      <div style={{flex:1}}>
+        <div style={{fontFamily:ff,fontSize:16,color:P.ink}}>开启提醒 Enable Reminders</div>
+        <div style={{fontFamily:fb,fontSize:11,color:P.inkL,marginTop:2}}>授权后，行程开始前15分钟自动提醒</div>
+      </div>
+      <Btn onClick={onRequest} v="soft" style={{fontSize:13,padding:"6px 14px",flexShrink:0}}>授权 Allow</Btn>
+    </div>
+  );
+}
+
+// ── Calendar Tab ──────────────────────────────────────────────────────────────
+function CalendarTab({events,setEvents,pets,notifPerm,onRequestNotif}){
+  const now=new Date();
+  const [yr,setYr]=useState(now.getFullYear());
+  const [mo,setMo]=useState(now.getMonth());
+  const [sel,setSel]=useState(TODAY);
+  const [showAdd,setShowAdd]=useState(false);
+  const [form,setForm]=useState({date:TODAY,time:"09:00",type:EVT_KEYS[0],petId:"",title:"",notes:"",repeat:"none"});
+  const f=(k,v)=>setForm(p=>({...p,[k]:v}));
+
+  const firstDay=new Date(yr,mo,1).getDay();
+  const daysInMo=new Date(yr,mo+1,0).getDate();
+  const byDate={};
+  events.forEach(e=>{(byDate[e.date]=byDate[e.date]||[]).push(e);});
+  const selEvts=(byDate[sel]||[]).sort((a,b)=>a.time.localeCompare(b.time));
+  const todayEvts=byDate[TODAY]||[];
+
+  const prevMo=()=>{if(mo===0){setYr(y=>y-1);setMo(11);}else setMo(m=>m-1);};
+  const nextMo=()=>{if(mo===11){setYr(y=>y+1);setMo(0);}else setMo(m=>m+1);};
+
+  const saveEvt=()=>{
+    if(!form.title.trim()) return;
+    const pet=pets.find(p=>p.id===Number(form.petId));
+    const base={petId:Number(form.petId),petName:pet?.name||"",type:form.type,time:form.time,title:form.title,notes:form.notes,done:false};
+    const newEvts=[{id:Date.now(),...base,date:form.date}];
+    if(form.repeat==="daily"){
+      for(let i=1;i<7;i++){
+        const d=new Date(form.date);d.setDate(d.getDate()+i);
+        newEvts.push({id:Date.now()+i,...base,date:d.toISOString().slice(0,10)});
+      }
+    } else if(form.repeat==="weekly"){
+      for(let i=1;i<4;i++){
+        const d=new Date(form.date);d.setDate(d.getDate()+i*7);
+        newEvts.push({id:Date.now()+i,...base,date:d.toISOString().slice(0,10)});
+      }
+    }
+    setEvents(p=>[...p,...newEvts]);
+    setSel(form.date);
+    setShowAdd(false);
+    setForm({date:sel,time:"09:00",type:EVT_KEYS[0],petId:"",title:"",notes:"",repeat:"none"});
+  };
+
+  const goToday=()=>{setYr(now.getFullYear());setMo(now.getMonth());setSel(TODAY);};
+
+  return(
+    <div>
+      <NotifBanner perm={notifPerm} onRequest={onRequestNotif}/>
+
+      {todayEvts.filter(e=>!e.done).length>0&&(
+        <div style={{background:P.w5,borderRadius:14,padding:"10px 14px",marginBottom:14,border:`1.5px solid ${P.line}`,display:"flex",gap:10,alignItems:"center"}}>
+          <span style={{fontSize:20}}>📌</span>
+          <div style={{flex:1}}>
+            <div style={{fontFamily:ff,fontSize:17,color:P.ink}}>今日 Today · {todayEvts.filter(e=>!e.done).length} 件未完成</div>
+            <div style={{fontFamily:fb,fontSize:12,color:P.inkM,marginTop:2}}>{todayEvts.filter(e=>!e.done).map(e=>`${e.time} ${e.title}`).join("  ·  ")}</div>
+          </div>
+        </div>
+      )}
+
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+        <button onClick={prevMo} style={{background:P.bg2,border:`1.5px solid ${P.line}`,borderRadius:10,width:36,height:36,cursor:"pointer",fontFamily:ff,fontSize:22,color:P.inkM,display:"flex",alignItems:"center",justifyContent:"center"}}>‹</button>
+        <div style={{textAlign:"center",cursor:"pointer"}} onClick={goToday}>
+          <div style={{fontFamily:ff,fontSize:22,fontWeight:700,color:P.ink}}>{MN[mo]}</div>
+          <div style={{fontFamily:fb,fontSize:11,color:P.inkL}}>{yr} · 点击回到今天</div>
+        </div>
+        <button onClick={nextMo} style={{background:P.bg2,border:`1.5px solid ${P.line}`,borderRadius:10,width:36,height:36,cursor:"pointer",fontFamily:ff,fontSize:22,color:P.inkM,display:"flex",alignItems:"center",justifyContent:"center"}}>›</button>
+      </div>
+
+      <div style={{background:P.card,borderRadius:16,border:`1.5px solid ${P.line}`,overflow:"hidden",marginBottom:16,boxShadow:"2px 3px 10px rgba(44,26,14,0.07)"}}>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",borderBottom:`1.5px solid ${P.line}`}}>
+          {DN.map(d=><div key={d} style={{textAlign:"center",padding:"7px 0",fontFamily:ff,fontSize:13,color:d==="日"||d==="六"?P.w1:P.inkL}}>{d}</div>)}
+        </div>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)"}}>
+          {Array.from({length:firstDay}).map((_,i)=>(
+            <div key={`e${i}`} style={{minHeight:50,borderRight:`0.5px solid ${P.line}`,borderBottom:`0.5px solid ${P.line}`}}/>
+          ))}
+          {Array.from({length:daysInMo}).map((_,i)=>{
+            const d=i+1;
+            const ds=`${yr}-${String(mo+1).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+            const isT=ds===TODAY,isS=ds===sel;
+            const des=byDate[ds]||[];
+            const col=(firstDay+i)%7;
+            return(
+              <div key={d} onClick={()=>setSel(ds)}
+                style={{minHeight:50,padding:"4px 2px",borderRight:`0.5px solid ${P.line}`,borderBottom:`0.5px solid ${P.line}`,cursor:"pointer",background:isS?P.w5+"55":isT?P.w1+"25":"transparent",transition:"background 0.15s"}}>
+                <div style={{textAlign:"center",marginBottom:2}}>
+                  <span style={{fontFamily:ff,fontSize:isT?16:13,fontWeight:isT?700:400,color:isT?P.ink:col===0||col===6?P.w1:P.inkM,background:isT?P.w5:undefined,borderRadius:"50%",width:20,height:20,display:"inline-flex",alignItems:"center",justifyContent:"center"}}>{d}</span>
+                </div>
+                <div style={{display:"flex",flexWrap:"wrap",gap:2,justifyContent:"center"}}>
+                  {des.slice(0,3).map(e=><div key={e.id} style={{width:5,height:5,borderRadius:"50%",background:(EVT[e.type]||{c:P.w6}).c,opacity:e.done?0.3:0.9}}/>)}
+                  {des.length>3&&<div style={{fontSize:8,color:P.inkL,fontFamily:fb}}>+{des.length-3}</div>}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
+        <div>
+          <div style={{fontFamily:ff,fontSize:18,color:P.ink}}>{sel===TODAY?"今天 Today":sel}</div>
+          <div style={{fontFamily:fb,fontSize:10,color:P.inkL,textTransform:"uppercase",letterSpacing:"0.06em"}}>{selEvts.length} event{selEvts.length!==1?"s":""}</div>
+        </div>
+        <Btn onClick={()=>{setForm(p=>({...p,date:sel}));setShowAdd(true);}}>+ 添加</Btn>
+      </div>
+
+      <div style={{display:"flex",flexDirection:"column",gap:9,marginBottom:16}}>
+        {selEvts.map(e=>{
+          const cfg=EVT[e.type]||{icon:"✏️",c:P.w6};
+          return(
+            <JCard key={e.id} accent={e.done?P.bg2:cfg.c}>
+              <div style={{display:"flex",gap:10,alignItems:"flex-start"}}>
+                <div style={{fontSize:22,flexShrink:0,marginTop:1,opacity:e.done?0.4:1}}>{cfg.icon}</div>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{display:"flex",gap:7,alignItems:"center",flexWrap:"wrap"}}>
+                    <span style={{fontFamily:ff,fontSize:17,color:e.done?P.inkL:P.ink,textDecoration:e.done?"line-through":"none"}}>{e.title}</span>
+                    <Stk label={e.type.split(" ")[0]} color={e.done?P.bg2:cfg.c} small/>
+                  </div>
+                  {e.time&&<div style={{fontFamily:fb,fontSize:12,color:P.inkL,marginTop:2}}>🕐 {e.time}{e.petName?` · ${e.petName}`:""}</div>}
+                  {e.notes&&<div style={{fontFamily:fb,fontSize:13,color:P.inkM,marginTop:5,lineHeight:1.5}}>{e.notes}</div>}
+                </div>
+                <div style={{display:"flex",gap:5,flexShrink:0}}>
+                  <button onClick={()=>setEvents(p=>p.map(x=>x.id===e.id?{...x,done:!x.done}:x))}
+                    style={{background:e.done?P.w2:P.bg2,border:`1.5px solid ${P.line}`,borderRadius:8,width:30,height:30,cursor:"pointer",fontSize:15,display:"flex",alignItems:"center",justifyContent:"center",color:P.ink}}>{e.done?"✓":"○"}</button>
+                  <button onClick={()=>setEvents(p=>p.filter(x=>x.id!==e.id))}
+                    style={{background:P.bg2,border:`1.5px solid ${P.line}`,borderRadius:8,width:30,height:30,cursor:"pointer",fontSize:13,color:P.inkL,display:"flex",alignItems:"center",justifyContent:"center"}}>×</button>
+                </div>
+              </div>
+            </JCard>
+          );
+        })}
+        {selEvts.length===0&&<div style={{textAlign:"center",padding:"22px 0",fontFamily:ff,fontSize:17,color:P.inkL}}>这天还空着 Nothing planned ✨</div>}
+      </div>
+
+      {showAdd&&(
+        <JModal title="添加行程" en="New Event" onClose={()=>setShowAdd(false)}>
+          <div style={{display:"flex",flexDirection:"column",gap:12}}>
+            <JIn label="标题" en="Title *" value={form.title} onChange={v=>f("title",v)} placeholder="例：遛豆豆"/>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+              <JIn label="日期" en="Date" value={form.date} onChange={v=>f("date",v)} type="date"/>
+              <JIn label="时间" en="Time" value={form.time} onChange={v=>f("time",v)} type="time"/>
+            </div>
+            <JSel label="类型" en="Type" value={form.type} onChange={v=>f("type",v)} options={EVT_KEYS}/>
+            <div style={{display:"flex",flexDirection:"column",gap:4}}>
+              <label style={{fontFamily:ff,fontSize:15,color:P.inkM}}>宠物 <span style={{fontFamily:fb,fontSize:11,color:P.inkL}}>Pet</span></label>
+              <select value={form.petId} onChange={e=>f("petId",e.target.value)}
+                style={{background:P.bg,border:`1.5px solid ${P.line}`,borderRadius:10,padding:"8px 12px",fontSize:14,fontFamily:fb,color:P.ink,outline:"none"}}>
+                <option value="">不指定 None</option>
+                {pets.map(p=><option key={p.id} value={p.id}>{p.emoji} {p.name}</option>)}
+              </select>
+            </div>
+            <JSel label="重复 Repeat" en="" value={form.repeat} onChange={v=>f("repeat",v)} options={["none","daily","weekly"]}/>
+            <JTxt label="备注" en="Notes" value={form.notes} onChange={v=>f("notes",v)} placeholder="需要准备的事…" rows={2}/>
+            {notifPerm!=="granted"&&(
+              <div style={{background:P.sticky,borderRadius:10,padding:"9px 12px",fontFamily:fb,fontSize:12,color:P.inkM,display:"flex",gap:8,alignItems:"center"}}>
+                <span>🔔</span><span>先开启通知授权，才能收到提醒哦</span>
+                <Btn onClick={onRequestNotif} v="ghost" style={{fontSize:12,padding:"4px 10px",marginLeft:"auto"}}>授权</Btn>
+              </div>
+            )}
+            <div style={{display:"flex",gap:10,marginTop:4}}>
+              <Btn onClick={saveEvt} style={{flex:1,justifyContent:"center"}}>保存 Save 📌</Btn>
+              <Btn onClick={()=>setShowAdd(false)} v="ghost">取消</Btn>
+            </div>
+          </div>
+        </JModal>
+      )}
+    </div>
+  );
+}
+
+// ── Overview ──────────────────────────────────────────────────────────────────
+function Overview({pets,records,diaries,events,setTab}){
+  const total=records.reduce((s,r)=>s+r.income,0);
+  const mo=new Date().toISOString().slice(0,7);
+  const moInc=records.filter(r=>r.date?.startsWith(mo)).reduce((s,r)=>s+r.income,0);
+  const upcoming=events.filter(e=>e.date>=TODAY&&!e.done).sort((a,b)=>a.date.localeCompare(b.date)||a.time.localeCompare(b.time)).slice(0,4);
+  const recentDiary=[...diaries].reverse()[0];
+
+  return(
+    <div style={{display:"flex",flexDirection:"column",gap:18}}>
+      <div style={{background:`linear-gradient(135deg,${P.w5},${P.w1})`,borderRadius:20,padding:"20px 22px",border:`1.5px solid ${P.line}`,position:"relative",overflow:"hidden"}}>
+        <div style={{fontFamily:ff,fontSize:14,color:P.inkM,marginBottom:4}}>🐾 寄养收入 Foster Income</div>
+        <div style={{fontFamily:ff,fontSize:34,fontWeight:700,color:P.ink}}>¥{total.toLocaleString()}</div>
+        <div style={{fontFamily:fb,fontSize:12,color:P.inkM,marginTop:2}}>本月 This Month · ¥{moInc}</div>
+        <div style={{position:"absolute",right:18,top:10,fontSize:52,transform:"rotate(12deg)",opacity:0.12}}>🐾</div>
+      </div>
+
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10}}>
+        {[{zh:"宠物",en:"Pets",v:pets.length,e:"🐕",tab:"pets"},{zh:"服务",en:"Services",v:records.length,e:"📋",tab:"income"},{zh:"日记",en:"Journal",v:diaries.length,e:"✏️",tab:"diary"}].map(s=>(
+          <JCard key={s.zh} onClick={()=>setTab(s.tab)} style={{textAlign:"center"}}>
+            <div style={{fontSize:22}}>{s.e}</div>
+            <div style={{fontFamily:ff,fontSize:24,fontWeight:700,color:P.ink}}>{s.v}</div>
+            <div style={{fontFamily:ff,fontSize:13,color:P.inkM,lineHeight:1}}>{s.zh}</div>
+            <div style={{fontFamily:fb,fontSize:10,color:P.inkL}}>{s.en}</div>
+          </JCard>
+        ))}
+      </div>
+
+      {upcoming.length>0&&(
+        <div>
+          <SH zh="即将到来" en="Upcoming"/>
+          <div style={{display:"flex",flexDirection:"column",gap:8}}>
+            {upcoming.map(e=>{
+              const cfg=EVT[e.type]||{icon:"✏️",c:P.w6};
+              const isT=e.date===TODAY;
+              return(
+                <JCard key={e.id} accent={isT?cfg.c:undefined} style={{background:isT?P.sticky:P.card}} onClick={()=>setTab("calendar")}>
+                  <div style={{display:"flex",gap:10,alignItems:"center"}}>
+                    <div style={{fontSize:20}}>{cfg.icon}</div>
+                    <div style={{flex:1}}>
+                      <div style={{fontFamily:ff,fontSize:16,color:P.ink}}>{e.title}</div>
+                      <div style={{fontFamily:fb,fontSize:11,color:P.inkL}}>{isT?"今天 Today":e.date}{e.time?` · ${e.time}`:""}{e.petName?` · ${e.petName}`:""}</div>
+                    </div>
+                    {isT&&<Stk label="今天!" color={P.w1} rotate={-2}/>}
+                  </div>
+                </JCard>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {pets.length>0&&(
+        <div>
+          <SH zh="宠物档案" en="Pet Profiles"/>
+          <div style={{display:"flex",flexDirection:"column",gap:8}}>
+            {pets.slice(0,3).map(p=>(
+              <JCard key={p.id} accent={p.color} onClick={()=>setTab("pets")}>
+                <div style={{display:"flex",alignItems:"center",gap:12}}>
+                  <div style={{width:44,height:44,borderRadius:"50%",background:p.color,display:"flex",alignItems:"center",justifyContent:"center",fontSize:22,flexShrink:0}}>{p.emoji}</div>
+                  <div style={{flex:1}}>
+                    <div style={{fontFamily:ff,fontSize:17,color:P.ink}}>{p.name} <span style={{fontSize:13,color:P.inkL}}>/ {p.breed.split(" ")[0]}</span></div>
+                    <div style={{fontFamily:fb,fontSize:12,color:P.inkL}}>{p.type.split(" ")[0]} · {p.owner}</div>
+                  </div>
+                  <div style={{display:"flex",gap:4,flexWrap:"wrap",justifyContent:"flex-end"}}>
+                    {p.tags.slice(0,2).map(t=><Stk key={t} label={t} color={p.color} small/>)}
+                  </div>
+                </div>
+              </JCard>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {recentDiary&&(
+        <div>
+          <SH zh="最新日记" en="Latest Entry"/>
+          <JCard onClick={()=>setTab("diary")} style={{background:P.sticky}}>
+            <div style={{fontFamily:ff,fontSize:18,color:P.ink}}>{recentDiary.mood} {recentDiary.title||"随手记"}</div>
+            <div style={{fontFamily:fb,fontSize:11,color:P.inkL,margin:"4px 0 8px"}}>{recentDiary.date}</div>
+            <div style={{fontFamily:fb,fontSize:14,color:P.inkM,lineHeight:1.7,display:"-webkit-box",WebkitLineClamp:3,WebkitBoxOrient:"vertical",overflow:"hidden"}}>{recentDiary.content}</div>
+          </JCard>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Pets ──────────────────────────────────────────────────────────────────────
+function Pets({pets,setPets,records}){
+  const [showForm,setShowForm]=useState(false);
+  const [detail,setDetail]=useState(null);
+  const [form,setForm]=useState({name:"",type:PET_TYPES[0],breed:"",age:"",owner:"",phone:"",notes:"",ti:"",tags:[]});
+  const f=(k,v)=>setForm(p=>({...p,[k]:v}));
+
+  const save=()=>{
+    if(!form.name.trim()) return;
+    setPets(p=>[...p,{id:Date.now(),name:form.name,type:form.type,breed:form.breed,age:form.age,owner:form.owner,phone:form.phone,notes:form.notes,tags:form.tags,color:WASHI[p.length%WASHI.length],emoji:PET_EMO[form.type]||"🐾"}]);
+    setShowForm(false);
+    setForm({name:"",type:PET_TYPES[0],breed:"",age:"",owner:"",phone:"",notes:"",ti:"",tags:[]});
+  };
+
+  const pr=detail?records.filter(r=>r.petId===detail.id):[];
+
+  return(
+    <div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-end",marginBottom:14}}>
+        <SH zh="宠物档案" en="Pet Profiles"/>
+        <Btn onClick={()=>setShowForm(true)}>+ 添加</Btn>
+      </div>
+      <div style={{display:"flex",flexDirection:"column",gap:12}}>
+        {pets.map(p=>(
+          <JCard key={p.id} accent={p.color} onClick={()=>setDetail(p)}>
+            <div style={{display:"flex",gap:14,alignItems:"flex-start"}}>
+              <div style={{width:52,height:52,borderRadius:"50%",background:p.color,display:"flex",alignItems:"center",justifyContent:"center",fontSize:26,flexShrink:0}}>{p.emoji}</div>
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{fontFamily:ff,fontSize:20,fontWeight:700,color:P.ink}}>{p.name} <span style={{fontSize:13,fontWeight:400,color:P.inkL}}>/ {p.breed.split(" ")[0]}</span></div>
+                <div style={{fontFamily:fb,fontSize:12,color:P.inkL,marginTop:2}}>{p.type} · {p.age} · 👤 {p.owner} {p.phone}</div>
+                <div style={{display:"flex",flexWrap:"wrap",gap:5,marginTop:7}}>
+                  {p.tags.map(t=><Stk key={t} label={t} color={p.color} small/>)}
+                </div>
+              </div>
+            </div>
+            {p.notes&&<div style={{marginTop:10,fontFamily:fb,fontSize:13,color:P.inkM,background:P.bg,borderRadius:8,padding:"7px 10px",lineHeight:1.6}}>📌 {p.notes}</div>}
+          </JCard>
+        ))}
+        {pets.length===0&&<div style={{textAlign:"center",padding:40,fontFamily:ff,fontSize:18,color:P.inkL}}>还没有档案 No pets yet 🐾</div>}
+      </div>
+
+      {showForm&&(
+        <JModal title="添加宠物" en="New Pet" onClose={()=>setShowForm(false)}>
+          <div style={{display:"flex",flexDirection:"column",gap:12}}>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+              <JIn label="名字 *" value={form.name} onChange={v=>f("name",v)} placeholder="豆豆"/>
+              <JSel label="种类" value={form.type} onChange={v=>f("type",v)} options={PET_TYPES}/>
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+              <JIn label="品种" value={form.breed} onChange={v=>f("breed",v)} placeholder="柴犬"/>
+              <JIn label="年龄" value={form.age} onChange={v=>f("age",v)} placeholder="2岁"/>
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+              <JIn label="主人" value={form.owner} onChange={v=>f("owner",v)} placeholder="王女士"/>
+              <JIn label="电话" value={form.phone} onChange={v=>f("phone",v)} placeholder="138..."/>
+            </div>
+            <JTxt label="备注" value={form.notes} onChange={v=>f("notes",v)} placeholder="饮食禁忌/性格/注意事项…" rows={3}/>
+            <div>
+              <label style={{fontFamily:ff,fontSize:15,color:P.inkM}}>标签 Tags</label>
+              <div style={{display:"flex",gap:7,marginTop:5}}>
+                <input value={form.ti} onChange={e=>f("ti",e.target.value)}
+                  onKeyDown={e=>e.key==="Enter"&&form.ti.trim()&&(f("tags",[...form.tags,form.ti.trim()]),f("ti",""))}
+                  placeholder="按回车添加 Enter to add"
+                  style={{flex:1,background:P.bg,border:`1.5px solid ${P.line}`,borderRadius:10,padding:"8px 12px",fontSize:14,fontFamily:fb,color:P.ink,outline:"none"}}/>
+              </div>
+              <div style={{display:"flex",flexWrap:"wrap",gap:5,marginTop:7}}>
+                {form.tags.map((t,i)=><Stk key={i} label={t} color={P.w5} onRemove={()=>f("tags",form.tags.filter((_,j)=>j!==i))}/>)}
+              </div>
+            </div>
+            <div style={{display:"flex",gap:10,marginTop:4}}>
+              <Btn onClick={save} style={{flex:1,justifyContent:"center"}}>保存 🐾</Btn>
+              <Btn onClick={()=>setShowForm(false)} v="ghost">取消</Btn>
+            </div>
+          </div>
+        </JModal>
+      )}
+
+      {detail&&(
+        <JModal title={`${detail.emoji} ${detail.name}`} en="Pet Detail" onClose={()=>setDetail(null)}>
+          <div style={{display:"flex",flexDirection:"column",gap:12}}>
+            <div style={{textAlign:"center",padding:"8px 0"}}>
+              <div style={{width:64,height:64,borderRadius:"50%",background:detail.color,display:"flex",alignItems:"center",justifyContent:"center",fontSize:32,margin:"0 auto 8px"}}>{detail.emoji}</div>
+              <div style={{fontFamily:ff,fontSize:22,fontWeight:700,color:P.ink}}>{detail.name}</div>
+              <div style={{fontFamily:fb,fontSize:13,color:P.inkL}}>{detail.type} · {detail.breed} · {detail.age}</div>
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+              {[["主人",detail.owner],["电话",detail.phone]].map(([k,v])=>(
+                <div key={k} style={{background:P.bg,borderRadius:10,padding:"9px 12px"}}>
+                  <div style={{fontFamily:fb,fontSize:10,color:P.inkL,textTransform:"uppercase"}}>{k}</div>
+                  <div style={{fontFamily:ff,fontSize:17,color:P.ink,marginTop:2}}>{v||"—"}</div>
+                </div>
+              ))}
+            </div>
+            {detail.notes&&<div style={{background:P.bg,borderRadius:10,padding:"10px 12px",fontFamily:fb,fontSize:13,color:P.inkM,lineHeight:1.7}}>📌 {detail.notes}</div>}
+            {detail.tags.length>0&&<div style={{display:"flex",flexWrap:"wrap",gap:5}}>{detail.tags.map(t=><Stk key={t} label={t} color={detail.color}/>)}</div>}
+            <div style={{background:P.w5,borderRadius:12,padding:"12px 16px",display:"flex",justifyContent:"space-around"}}>
+              <div style={{textAlign:"center"}}><div style={{fontFamily:fb,fontSize:10,color:P.inkL,textTransform:"uppercase"}}>Services</div><div style={{fontFamily:ff,fontSize:24,fontWeight:700,color:P.ink}}>{pr.length}</div></div>
+              <div style={{textAlign:"center"}}><div style={{fontFamily:fb,fontSize:10,color:P.inkL,textTransform:"uppercase"}}>Income</div><div style={{fontFamily:ff,fontSize:24,fontWeight:700,color:P.ink}}>¥{pr.reduce((s,r)=>s+r.income,0)}</div></div>
+            </div>
+            {pr.length>0&&pr.map(r=>(
+              <div key={r.id} style={{background:P.bg,borderRadius:10,padding:"9px 12px",display:"flex",justifyContent:"space-between"}}>
+                <div><div style={{fontFamily:ff,fontSize:14,color:P.ink}}>{r.type.split(" ")[0]}</div><div style={{fontFamily:fb,fontSize:11,color:P.inkL}}>{r.startDate} · {r.days}天</div></div>
+                <div style={{fontFamily:ff,fontSize:18,fontWeight:700,color:P.ink}}>¥{r.income}</div>
+              </div>
+            ))}
+            <Btn onClick={()=>{setPets(p=>p.filter(x=>x.id!==detail.id));setDetail(null);}} v="danger" style={{justifyContent:"center"}}>删除档案 Delete</Btn>
+          </div>
+        </JModal>
+      )}
+    </div>
+  );
+}
+
+// ── Income ────────────────────────────────────────────────────────────────────
+function Income({records,setRecords,pets}){
+  const [showForm,setShowForm]=useState(false);
+  const [filter,setFilter]=useState("全部 All");
+  const [form,setForm]=useState({petId:"",type:SVC_TYPES[0],startDate:"",endDate:"",income:"",note:""});
+  const f=(k,v)=>setForm(p=>({...p,[k]:v}));
+
+  const filtered=filter==="全部 All"?records:records.filter(r=>r.type===filter);
+  const total=filtered.reduce((s,r)=>s+r.income,0);
+  const moTotal=records.filter(r=>r.date?.startsWith(new Date().toISOString().slice(0,7))).reduce((s,r)=>s+r.income,0);
+
+  const save=()=>{
+    if(!form.income) return;
+    const pet=pets.find(p=>p.id===Number(form.petId));
+    const s=form.startDate?new Date(form.startDate):new Date(),e=form.endDate?new Date(form.endDate):s;
+    const days=Math.max(1,Math.round((e-s)/86400000)+1);
+    setRecords(p=>[{id:Date.now(),petId:Number(form.petId),petName:pet?.name||"未指定",type:form.type,startDate:form.startDate,endDate:form.endDate||form.startDate,days,income:Number(form.income),note:form.note,date:form.endDate||form.startDate||TODAY},...p]);
+    setShowForm(false);
+    setForm({petId:"",type:SVC_TYPES[0],startDate:"",endDate:"",income:"",note:""});
+  };
+
+  return(
+    <div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-end",marginBottom:14}}>
+        <SH zh="收入流水" en="Income Log"/>
+        <Btn onClick={()=>setShowForm(true)}>+ 记录</Btn>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:14}}>
+        <div style={{background:P.w2,borderRadius:14,padding:"14px 16px",border:`1.5px solid ${P.line}`}}>
+          <div style={{fontFamily:ff,fontSize:12,color:P.inkM}}>筛选合计</div>
+          <div style={{fontFamily:ff,fontSize:26,fontWeight:700,color:P.ink}}>¥{total.toLocaleString()}</div>
+          <div style={{fontFamily:fb,fontSize:11,color:P.inkM}}>{filtered.length} records</div>
+        </div>
+        <div style={{background:P.w5,borderRadius:14,padding:"14px 16px",border:`1.5px solid ${P.line}`}}>
+          <div style={{fontFamily:ff,fontSize:12,color:P.inkM}}>本月 This Month</div>
+          <div style={{fontFamily:ff,fontSize:26,fontWeight:700,color:P.ink}}>¥{moTotal.toLocaleString()}</div>
+          <div style={{fontFamily:fb,fontSize:11,color:P.inkM}}>{new Date().toISOString().slice(0,7)}</div>
+        </div>
+      </div>
+      <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:12}}>
+        {["全部 All",...SVC_TYPES].map(t=>(
+          <button key={t} onClick={()=>setFilter(t)} style={{background:filter===t?P.ink:P.bg2,color:filter===t?P.card:P.inkM,border:`1.5px solid ${P.line}`,borderRadius:20,padding:"5px 12px",fontSize:12,fontFamily:ff,cursor:"pointer"}}>{t.split(" ")[0]}</button>
+        ))}
+      </div>
+      <div style={{display:"flex",flexDirection:"column",gap:9}}>
+        {filtered.map(r=>(
+          <JCard key={r.id} accent={P.w2}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+              <div>
+                <div style={{display:"flex",gap:7,alignItems:"center"}}>
+                  <Stk label={r.type.split(" ")[0]} color={P.w2} small/>
+                  <span style={{fontFamily:ff,fontSize:17,color:P.ink}}>{r.petName}</span>
+                </div>
+                <div style={{fontFamily:fb,fontSize:11,color:P.inkL,marginTop:4}}>{r.startDate}{r.endDate&&r.endDate!==r.startDate?` → ${r.endDate}`:""} · {r.days}天</div>
+                {r.note&&<div style={{fontFamily:fb,fontSize:13,color:P.inkM,marginTop:5,lineHeight:1.5}}>{r.note}</div>}
+              </div>
+              <div style={{fontFamily:ff,fontSize:24,fontWeight:700,color:P.ink,flexShrink:0}}>¥{r.income}</div>
+            </div>
+          </JCard>
+        ))}
+        {filtered.length===0&&<div style={{textAlign:"center",padding:40,fontFamily:ff,fontSize:18,color:P.inkL}}>还没有记录 No records 💰</div>}
+      </div>
+      {showForm&&(
+        <JModal title="新增收入" en="New Income" onClose={()=>setShowForm(false)}>
+          <div style={{display:"flex",flexDirection:"column",gap:12}}>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+              <div style={{display:"flex",flexDirection:"column",gap:4}}>
+                <label style={{fontFamily:ff,fontSize:15,color:P.inkM}}>宠物</label>
+                <select value={form.petId} onChange={e=>f("petId",e.target.value)} style={{background:P.bg,border:`1.5px solid ${P.line}`,borderRadius:10,padding:"8px 12px",fontSize:14,fontFamily:fb,color:P.ink,outline:"none"}}>
+                  <option value="">不指定</option>
+                  {pets.map(p=><option key={p.id} value={p.id}>{p.emoji} {p.name}</option>)}
+                </select>
+              </div>
+              <JSel label="类型" value={form.type} onChange={v=>f("type",v)} options={SVC_TYPES}/>
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+              <JIn label="开始" value={form.startDate} onChange={v=>f("startDate",v)} type="date"/>
+              <JIn label="结束" value={form.endDate} onChange={v=>f("endDate",v)} type="date"/>
+            </div>
+            <JIn label="金额 ¥ *" value={form.income} onChange={v=>f("income",v)} type="number" placeholder="350"/>
+            <JTxt label="备注" value={form.note} onChange={v=>f("note",v)} placeholder="这次服务的感受…" rows={2}/>
+            <div style={{display:"flex",gap:10,marginTop:4}}>
+              <Btn onClick={save} style={{flex:1,justifyContent:"center"}}>保存 Save</Btn>
+              <Btn onClick={()=>setShowForm(false)} v="ghost">取消</Btn>
+            </div>
+          </div>
+        </JModal>
+      )}
+    </div>
+  );
+}
+
+// ── Diary ─────────────────────────────────────────────────────────────────────
+function Diary({diaries,setDiaries}){
+  const [showForm,setShowForm]=useState(false);
+  const [detail,setDetail]=useState(null);
+  const [form,setForm]=useState({title:"",date:TODAY,content:"",mood:"☀️",ti:"",tags:[]});
+  const f=(k,v)=>setForm(p=>({...p,[k]:v}));
+  const linedStyle={background:`repeating-linear-gradient(transparent,transparent 27px,${P.line} 28px),${P.sticky}`,backgroundSize:"100% 28px",backgroundPositionY:"8px"};
+
+  const save=()=>{
+    if(!form.content.trim()) return;
+    setDiaries(p=>[...p,{id:Date.now(),title:form.title,date:form.date,content:form.content,mood:form.mood,tags:form.tags}]);
+    setShowForm(false);
+    setForm({title:"",date:TODAY,content:"",mood:"☀️",ti:"",tags:[]});
+  };
+
+  return(
+    <div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-end",marginBottom:14}}>
+        <SH zh="日记本" en="Journal"/>
+        <Btn onClick={()=>setShowForm(true)}>+ 新建</Btn>
+      </div>
+      <div style={{display:"flex",flexDirection:"column",gap:12}}>
+        {[...diaries].reverse().map(d=>(
+          <div key={d.id} onClick={()=>setDetail(d)}
+            style={{...linedStyle,borderRadius:14,border:`1.5px solid ${P.line}`,padding:"14px 16px",boxShadow:"2px 3px 10px rgba(44,26,14,0.07)",cursor:"pointer",transition:"transform 0.15s"}}
+            onMouseEnter={e=>e.currentTarget.style.transform="translateY(-2px)"}
+            onMouseLeave={e=>e.currentTarget.style.transform=""}>
+            <div style={{fontFamily:ff,fontSize:19,color:P.ink}}>{d.mood} {d.title||"随手记 Quick Note"}</div>
+            <div style={{fontFamily:fb,fontSize:11,color:P.inkL,marginTop:3,marginBottom:8}}>{d.date}</div>
+            <div style={{fontFamily:fb,fontSize:14,color:P.inkM,lineHeight:1.85,display:"-webkit-box",WebkitLineClamp:3,WebkitBoxOrient:"vertical",overflow:"hidden"}}>{d.content}</div>
+            {d.tags?.length>0&&<div style={{display:"flex",flexWrap:"wrap",gap:5,marginTop:10}}>{d.tags.map(t=><Stk key={t} label={`#${t}`} color={P.w3} small/>)}</div>}
+          </div>
+        ))}
+        {diaries.length===0&&<div style={{textAlign:"center",padding:40,fontFamily:ff,fontSize:18,color:P.inkL}}>开始写下你的故事吧 ✏️</div>}
+      </div>
+      {showForm&&(
+        <JModal title="新建日记" en="New Entry" onClose={()=>setShowForm(false)}>
+          <div style={{display:"flex",flexDirection:"column",gap:12}}>
+            <JIn label="标题（可选）" value={form.title} onChange={v=>f("title",v)} placeholder="今天的故事…"/>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+              <JIn label="日期" value={form.date} onChange={v=>f("date",v)} type="date"/>
+              <div>
+                <label style={{fontFamily:ff,fontSize:15,color:P.inkM}}>心情</label>
+                <div style={{display:"flex",gap:4,flexWrap:"wrap",marginTop:5}}>
+                  {MOODS.map(m=><button key={m} onClick={()=>f("mood",m)} style={{fontSize:20,background:form.mood===m?P.w5:"transparent",border:form.mood===m?`2px solid ${P.inkM}`:"2px solid transparent",borderRadius:8,padding:"3px 5px",cursor:"pointer"}}>{m}</button>)}
+                </div>
+              </div>
+            </div>
+            <JTxt label="内容 *" value={form.content} onChange={v=>f("content",v)} placeholder="写下今天的故事…" rows={7} lined/>
+            <div>
+              <label style={{fontFamily:ff,fontSize:15,color:P.inkM}}>标签</label>
+              <div style={{display:"flex",gap:7,marginTop:5}}>
+                <input value={form.ti} onChange={e=>f("ti",e.target.value)}
+                  onKeyDown={e=>e.key==="Enter"&&form.ti.trim()&&(f("tags",[...form.tags,form.ti.trim()]),f("ti",""))}
+                  placeholder="#标签 Enter to add"
+                  style={{flex:1,background:P.bg,border:`1.5px solid ${P.line}`,borderRadius:10,padding:"8px 12px",fontSize:14,fontFamily:fb,color:P.ink,outline:"none"}}/>
+              </div>
+              <div style={{display:"flex",flexWrap:"wrap",gap:5,marginTop:7}}>
+                {form.tags.map((t,i)=><Stk key={i} label={`#${t}`} color={P.w3} onRemove={()=>f("tags",form.tags.filter((_,j)=>j!==i))}/>)}
+              </div>
+            </div>
+            <div style={{display:"flex",gap:10,marginTop:4}}>
+              <Btn onClick={save} style={{flex:1,justifyContent:"center"}}>保存 ✏️</Btn>
+              <Btn onClick={()=>setShowForm(false)} v="ghost">取消</Btn>
+            </div>
+          </div>
+        </JModal>
+      )}
+      {detail&&(
+        <JModal title={`${detail.mood} ${detail.title||"随手记"}`} en={detail.date} onClose={()=>setDetail(null)}>
+          <div style={{...linedStyle,borderRadius:10,padding:"14px 16px",fontFamily:fb,fontSize:15,color:P.ink,lineHeight:1.9,whiteSpace:"pre-wrap"}}>{detail.content}</div>
+          {detail.tags?.length>0&&<div style={{display:"flex",flexWrap:"wrap",gap:5,marginTop:12}}>{detail.tags.map(t=><Stk key={t} label={`#${t}`} color={P.w3} small/>)}</div>}
+          <Btn onClick={()=>{setDiaries(p=>p.filter(x=>x.id!==detail.id));setDetail(null);}} v="danger" style={{marginTop:14,justifyContent:"center",width:"100%"}}>删除 Delete</Btn>
+        </JModal>
+      )}
+    </div>
+  );
+}
+
+// ── Album ─────────────────────────────────────────────────────────────────────
+function Album({pets}){
+  const fileRef=useRef();
+  const [photos,setPhotos]=useState([]);
+  const [viewing,setViewing]=useState(null);
+  const [pf,setPf]=useState("all");
+  const [pending,setPending]=useState([]);
+  const [caption,setCaption]=useState("");
+  const [petId,setPetId]=useState("");
+
+  const handleFile=e=>{
+    const files=Array.from(e.target.files);
+    const loaded=[];let done=0;
+    files.forEach(file=>{
+      const r=new FileReader();
+      r.onload=ev=>{
+        loaded.push({src:ev.target.result,type:file.type.startsWith("video/")?"video":"image",name:file.name});
+        done++;if(done===files.length)setPending(loaded);
+      };
+      r.readAsDataURL(file);
+    });
+    e.target.value="";
+  };
+
+  const confirm=()=>{
+    pending.forEach(pf=>{
+      setPhotos(p=>[...p,{id:Date.now()+Math.random(),...pf,petId:petId||null,caption,date:TODAY}]);
+    });
+    setPending([]);setCaption("");setPetId("");
+  };
+
+  const filtered=pf==="all"?photos:photos.filter(ph=>String(ph.petId)===pf);
+
+  return(
+    <div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-end",marginBottom:14}}>
+        <SH zh="相册" en="Album"/>
+        <Btn onClick={()=>fileRef.current.click()}>+ 上传</Btn>
+      </div>
+      <input ref={fileRef} type="file" accept="image/*,video/*" multiple style={{display:"none"}} onChange={handleFile}/>
+      <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:12}}>
+        {[{id:"all",name:"全部",emoji:"🖼️"},...pets].map(p=>(
+          <button key={p.id} onClick={()=>setPf(String(p.id))} style={{background:pf===String(p.id)?P.ink:P.bg2,color:pf===String(p.id)?P.card:P.inkM,border:`1.5px solid ${P.line}`,borderRadius:20,padding:"5px 12px",fontSize:12,fontFamily:ff,cursor:"pointer"}}>{p.emoji||"🖼️"} {p.name||"全部"}</button>
+        ))}
+      </div>
+      {filtered.length===0?(
+        <div onClick={()=>fileRef.current.click()} style={{border:`2px dashed ${P.line}`,borderRadius:18,padding:44,textAlign:"center",cursor:"pointer",color:P.inkL}}>
+          <div style={{fontSize:38,marginBottom:10}}>📷</div>
+          <div style={{fontFamily:ff,fontSize:18}}>上传照片或视频</div>
+          <div style={{fontFamily:fb,fontSize:12,marginTop:4}}>Upload photos &amp; videos</div>
+        </div>
+      ):(
+        <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8}}>
+          {filtered.map(ph=>(
+            <div key={ph.id} onClick={()=>setViewing(ph)} style={{aspectRatio:"1",borderRadius:12,overflow:"hidden",cursor:"pointer",background:P.line,border:`1.5px solid ${P.line}`,position:"relative"}}>
+              {ph.type==="video"?<video src={ph.src} style={{width:"100%",height:"100%",objectFit:"cover"}}/>:<img src={ph.src} alt="" style={{width:"100%",height:"100%",objectFit:"cover"}}/>}
+              {ph.type==="video"&&<div style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center",background:"rgba(44,26,14,0.25)",fontSize:24}}>▶</div>}
+            </div>
+          ))}
+        </div>
+      )}
+      {pending.length>0&&(
+        <JModal title={`上传 ${pending.length} 个文件`} en="Confirm Upload" onClose={()=>setPending([])}>
+          <div style={{display:"flex",flexDirection:"column",gap:12}}>
+            <div style={{display:"flex",gap:7,flexWrap:"wrap"}}>
+              {pending.map((f,i)=><div key={i} style={{width:60,height:60,borderRadius:8,overflow:"hidden",background:P.bg}}>{f.type==="video"?<video src={f.src} style={{width:"100%",height:"100%",objectFit:"cover"}}/>:<img src={f.src} alt="" style={{width:"100%",height:"100%",objectFit:"cover"}}/>}</div>)}
+            </div>
+            <div style={{display:"flex",flexDirection:"column",gap:4}}>
+              <label style={{fontFamily:ff,fontSize:15,color:P.inkM}}>关联宠物</label>
+              <select value={petId} onChange={e=>setPetId(e.target.value)} style={{background:P.bg,border:`1.5px solid ${P.line}`,borderRadius:10,padding:"8px 12px",fontSize:14,fontFamily:fb,color:P.ink,outline:"none"}}>
+                <option value="">不指定</option>
+                {pets.map(p=><option key={p.id} value={p.id}>{p.emoji} {p.name}</option>)}
+              </select>
+            </div>
+            <JIn label="备注" value={caption} onChange={setCaption} placeholder="描述这个瞬间…"/>
+            <div style={{display:"flex",gap:10}}>
+              <Btn onClick={confirm} style={{flex:1,justifyContent:"center"}}>确认上传</Btn>
+              <Btn onClick={()=>setPending([])} v="ghost">取消</Btn>
+            </div>
+          </div>
+        </JModal>
+      )}
+      {viewing&&(
+        <JModal title={viewing.caption||"查看"} en={viewing.date} onClose={()=>setViewing(null)}>
+          <div style={{textAlign:"center"}}>
+            {viewing.type==="video"?<video src={viewing.src} controls style={{maxWidth:"100%",borderRadius:12}}/>:<img src={viewing.src} alt="" style={{maxWidth:"100%",borderRadius:12}}/>}
+            {viewing.caption&&<div style={{marginTop:10,fontFamily:ff,fontSize:15,color:P.inkM}}>{viewing.caption}</div>}
+          </div>
+        </JModal>
+      )}
+    </div>
+  );
+}
+
+// ── App ───────────────────────────────────────────────────────────────────────
+const TABS=[
+  {id:"overview",zh:"总览",en:"Home",icon:"🏡"},
+  {id:"calendar",zh:"日历",en:"Cal",icon:"📅"},
+  {id:"pets",zh:"档案",en:"Pets",icon:"🐾"},
+  {id:"income",zh:"收入",en:"$",icon:"💰"},
+  {id:"diary",zh:"日记",en:"Diary",icon:"✏️"},
+  {id:"album",zh:"相册",en:"Album",icon:"📷"},
+];
+
+function App(){
+  const [tab,setTab]=useState("overview");
+  const [pets,setPets]=useLS("fj_pets",INIT_PETS);
+  const [records,setRecords]=useLS("fj_records",INIT_RECORDS);
+  const [diaries,setDiaries]=useLS("fj_diaries",INIT_DIARIES);
+  const [events,setEvents]=useLS("fj_events",INIT_EVENTS);
+  const [notifPerm,setNotifPerm]=useState(typeof Notification!=="undefined"?Notification.permission:"denied");
+  const [toast,setToast]=useState(null);
+  const notifiedRef=useRef(new Set());
+
+  // ── Request notification permission
+  const requestNotif=useCallback(async()=>{
+    if(typeof Notification==="undefined") return;
+    const p=await Notification.requestPermission();
+    setNotifPerm(p);
+    if(p==="granted"){
+      new Notification("🐾 寄养手帐",{body:"提醒功能已开启！行程前15分钟会自动提醒你 ✨"});
+    }
+  },[]);
+
+  // ── Reminder checker (every minute)
+  useEffect(()=>{
+    const check=()=>{
+      const now=new Date();
+      const todayStr=now.toISOString().slice(0,10);
+      const nowMins=now.getHours()*60+now.getMinutes();
+      events.filter(e=>e.date===todayStr&&!e.done&&e.time).forEach(e=>{
+        const [hh,mm]=e.time.split(":").map(Number);
+        const evtMins=hh*60+mm;
+        const diff=evtMins-nowMins;
+        const key15=`${e.id}-15`;
+        const key0=`${e.id}-0`;
+        if(diff>=0&&diff<=15&&diff>0&&!notifiedRef.current.has(key15)){
+          notifiedRef.current.add(key15);
+          const msg=`⏰ ${diff}分钟后：${e.title}`;
+          if(Notification.permission==="granted") new Notification("🐾 寄养手帐提醒",{body:msg,tag:key15});
+          setToast({msg,key:Date.now()});
+        }
+        if(diff===0&&!notifiedRef.current.has(key0)){
+          notifiedRef.current.add(key0);
+          const msg=`🔔 现在出发：${e.title}`;
+          if(Notification.permission==="granted") new Notification("🐾 寄养手帐提醒",{body:msg,tag:key0});
+          setToast({msg,key:Date.now()});
+        }
+      });
+    };
+    check();
+    const iv=setInterval(check,60000);
+    return()=>clearInterval(iv);
+  },[events]);
+
+  useEffect(()=>{if(toast){const t=setTimeout(()=>setToast(null),6000);return()=>clearTimeout(t);}}, [toast]);
+
+  const todayCnt=events.filter(e=>e.date===TODAY&&!e.done).length;
+
+  return(
+    <div style={{...paper,minHeight:"100vh",display:"flex",flexDirection:"column"}}>
+      {/* Toast */}
+      {toast&&(
+        <div className="toast-enter" style={{position:"fixed",top:16,left:16,right:16,zIndex:9999,background:P.sticky,borderRadius:16,padding:"14px 16px",border:`2px solid ${P.line}`,boxShadow:"0 8px 30px rgba(44,26,14,0.2)",display:"flex",gap:12,alignItems:"center"}}>
+          <span style={{fontSize:26}}>🔔</span>
+          <div style={{flex:1,fontFamily:ff,fontSize:17,color:P.ink}}>{toast.msg}</div>
+          <button onClick={()=>setToast(null)} style={{background:"none",border:"none",cursor:"pointer",fontSize:22,color:P.inkM}}>×</button>
+        </div>
+      )}
+
+      {/* Header */}
+      <div style={{background:P.card,borderBottom:`2px solid ${P.line}`,padding:"12px 16px",display:"flex",alignItems:"center",gap:10,position:"sticky",top:0,zIndex:100}}>
+        <div style={{width:38,height:38,borderRadius:12,background:P.w1,display:"flex",alignItems:"center",justifyContent:"center",fontSize:22,transform:"rotate(-4deg)",boxShadow:`2px 2px 6px rgba(44,26,14,0.15)`,flexShrink:0}}>🐾</div>
+        <div style={{flex:1}}>
+          <div style={{fontFamily:ff,fontSize:20,fontWeight:700,color:P.ink,lineHeight:1}}>寄养小手帐</div>
+          <div style={{fontFamily:fb,fontSize:10,color:P.inkL,letterSpacing:"0.1em",textTransform:"uppercase"}}>Foster Pet Journal</div>
+        </div>
+        {todayCnt>0&&(
+          <div onClick={()=>setTab("calendar")} style={{background:P.w1,color:P.ink,fontFamily:ff,fontSize:13,padding:"4px 12px",borderRadius:20,fontWeight:600,cursor:"pointer",flexShrink:0}}>
+            今日 {todayCnt} 件
+          </div>
+        )}
+        {notifPerm==="granted"&&<div style={{fontSize:18}} title="提醒已开启">🔔</div>}
+      </div>
+
+      {/* Content */}
+      <div style={{flex:1,padding:"16px 13px 100px",overflowY:"auto"}}>
+        {tab==="overview"&&<Overview pets={pets} records={records} diaries={diaries} events={events} setTab={setTab}/>}
+        {tab==="calendar"&&<CalendarTab events={events} setEvents={setEvents} pets={pets} notifPerm={notifPerm} onRequestNotif={requestNotif}/>}
+        {tab==="pets"&&<Pets pets={pets} setPets={setPets} records={records}/>}
+        {tab==="income"&&<Income records={records} setRecords={setRecords} pets={pets}/>}
+        {tab==="diary"&&<Diary diaries={diaries} setDiaries={setDiaries}/>}
+        {tab==="album"&&<Album pets={pets}/>}
+      </div>
+
+      {/* Bottom Nav */}
+      <div style={{position:"fixed",bottom:0,left:0,right:0,background:P.card,borderTop:`2px solid ${P.line}`,display:"flex",padding:`6px 0 calc(10px + env(safe-area-inset-bottom))`}}>
+        {TABS.map(t=>{
+          const active=tab===t.id;
+          const badge=t.id==="calendar"&&todayCnt>0;
+          return(
+            <button key={t.id} onClick={()=>setTab(t.id)}
+              style={{flex:1,background:"none",border:"none",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:1,padding:"4px 2px",position:"relative"}}>
+              <div style={{fontSize:19,filter:active?"none":"opacity(0.45)",transform:active?"scale(1.15) rotate(-4deg)":"scale(1)",transition:"all 0.2s"}}>{t.icon}</div>
+              <div style={{fontFamily:ff,fontSize:active?13:11,color:active?P.ink:P.inkL,fontWeight:active?700:400,lineHeight:1.1}}>{t.zh}</div>
+              <div style={{fontFamily:fb,fontSize:9,color:active?P.inkM:P.inkL,textTransform:"uppercase",letterSpacing:"0.04em"}}>{t.en}</div>
+              {badge&&<div style={{position:"absolute",top:0,right:"calc(50% - 18px)",background:P.w1,color:P.ink,width:16,height:16,borderRadius:"50%",display:"flex",alignItems:"center",justifyContent:"center",fontFamily:fb,fontSize:9,fontWeight:700}}>{todayCnt}</div>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
